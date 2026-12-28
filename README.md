@@ -16,4 +16,4 @@ Counts how often each of up to 18,000 patterns stands in a text of up to 2,000,0
 - Most long patterns stand in the machine by their first five letters. Where those are met, the place is noted and the rest is compared afterwards. Patterns that begin like the repetitive stretches of the text stand in it whole.
 - The walk goes in pieces, so that the same memory serves again and again.
 - A list of fewer than 70 patterns is looked for one pattern at a time; where thousands of places overlap, each letter becomes one long integer with a bit for every place.
-- When the answers are written and the file is closed, the program leaves at once with `os._exit(0)`: the interpreter does not spend time taking its own data apart.
+- `os._exit(0)` is the last line. It is reached only after every answer has been written and the answer file has been closed (the `with` block has ended). The program then leaves at once, and the interpreter spends no time taking its own data apart.
