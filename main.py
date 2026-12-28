@@ -14,6 +14,7 @@ from _operator import add, itemgetter
 from sys import getrefcount
 
 PIECE = 1 << 19
+SMALL = 4000  # Bytes. Below, one search a pattern.
 
 
 def walk(s, letters):
@@ -177,30 +178,17 @@ def count(patterns, text, start):
 
 
 def look(patterns, text, start):
-    """The same for a short list: one search of the text for each pattern. A search that may meet overlapping places
-    goes on one letter further each time. If there are thousands of those, or the letters are known already, one long
-    integer a letter, with a bit for each place where the letter stands, answers sooner."""
-    found = {}
-    places = {}
-    for p in set(patterns):
-        known = places.keys() >= set(p)
-        n = known or text.count(p, start)
-        if n and (known or any([p.endswith(p[:k]) for k in range(1, len(p))])):
-            if known or n > 3000:
-                n = -1
-                for k, c in enumerate(p):
-                    if c not in places:
-                        places[c] = int(text[start:].translate(b'0' * c + b'1' + b'0' * (255 - c)), 2)
-                    n &= places[c] << k
-                n = n.bit_count()
-            else:
-                n = 0
-                i = text.find(p, start)
-                while i > 0:
-                    n += 1
-                    i = text.find(p, i + 1)
-        found[p] = n
-    return map(found.__getitem__, patterns)
+    """The same for a small file, where building the machine would cost more than the walk: one search of the text after
+    another for each pattern, each from one letter after the last place found."""
+    counts = []
+    for p in patterns:
+        n = 0
+        i = text.find(p, start)
+        while i > 0:
+            n += 1
+            i = text.find(p, i + 1)
+        counts.append(n)
+    return counts
 
 
 def main():
@@ -214,9 +202,8 @@ def main():
                 data = f.read()
             head = data.index(10)
             text = data.rindex(10, 0, -1) + 1
-            patterns = data[head + 1:text - 1].split(b'\n')
-            if len(patterns) < 70:
-                counts = look(patterns, data, text)
+            if len(data) < SMALL:
+                counts = look(data[head + 1:text - 1].split(b'\n'), data, text)
             else:
                 data = data.translate(bytes([26 if c == 10 else (c - 97) % 256 for c in range(256)]))
                 counts = count(data[head + 1:text - 1].split(b'\x1a'), data, text)
