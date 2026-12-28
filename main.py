@@ -8,6 +8,7 @@ Mark: the walk calls its __getitem__, which notes the place, and the rest of the
 Patterns that begin like the repetitive stretches of the text (found by a small sample) would be noted too often, so they
 stand in the machine whole.
 """
+import gc
 import os
 from _operator import add
 from sys import getrefcount
@@ -15,8 +16,13 @@ from sys import getrefcount
 PIECE = 1 << 18
 
 
+def walk(s, letters):
+    """The states met from s on, one a letter. A function of its own: its names are few, which makes the loop faster."""
+    return [s := s[c] for c in letters]
+
+
 def count(patterns, text, start):
-    """How often each pattern (letters 0 to 25) stands in text[start:], as a dict. The text ends with a 26."""
+    """How often each pattern (letters 0 to 25) stands in text[start:], in their order. The text ends with a 26."""
     notes = []
 
     class Mark:
@@ -26,6 +32,8 @@ def count(patterns, text, start):
         def __getitem__(self, c):
             notes.append((left(), self.key))
             return self.row[c]
+
+    once = set(patterns)
 
     # A sample of the stretches that are not random letters: their groups of four.
     often = set()
@@ -52,7 +60,10 @@ def count(patterns, text, start):
         two[a].append(a + 1)
 
     # Three letters. A new state's row starts as the row of the state it falls back to, once that one is complete.
-    level = sorted({p[:3] for p in patterns if len(p) > 2})
+    number = {bytes([a]): a + 1 for a in letters}
+    number.update([(bytes([a, b]), 27 + a * 26 + b) for a in letters for b in letters])
+    level = sorted({p[:3] for p in once if len(p) > 2})
+    number.update(zip(level, range(n, n + len(level))))
     new = [[] for q in level]
     for x, (a, b, c) in zip(new, level):
         two[a][b][c] = x
@@ -64,7 +75,8 @@ def count(patterns, text, start):
     states += new
 
     # Four letters: the same.
-    level = sorted({p[:4] for p in patterns if len(p) > 3})
+    level = sorted({p[:4] for p in once if len(p) > 3})
+    number.update(zip(level, range(n, n + len(level))))
     new = [[] for q in level]
     old = []
     for x, (a, b, c, d) in zip(new, level):
@@ -78,17 +90,18 @@ def count(patterns, text, start):
         n += 1
     states += new
     rows = dict(zip(level, new))
-    number = dict(zip(level, range(n - len(new), n)))
 
     # Longer ones: whole, or a Mark after five letters.
     deep = []
+    found = {}
     tails = {}
-    for p in patterns:
+    for p in once:
         if len(p) > 4:
             if p[:4] in often:
                 deep.append(p)
             else:
                 q = p[:5]
+                found[p] = 0
                 if q in tails:
                     tails[q].append(p)
                 else:
@@ -133,15 +146,14 @@ def count(patterns, text, start):
     before = list(map(getrefcount, states))
     met = [0] * n
     s = root
-    found = {}
     pieces = range(start, len(text), PIECE)
     for i in pieces:
         x = text[i:i + PIECE]
         end = i + len(x) - 6
-        walk = iter(x)
-        left = walk.__length_hint__
+        x = iter(x)
+        left = x.__length_hint__
         notes = []
-        way = [s := s[c] for c in walk]
+        way = walk(s, x)
         s = root
         met = list(map(add, met, map(getrefcount, states)))
         s = way[-1]
@@ -150,27 +162,35 @@ def count(patterns, text, start):
             w = text[end - k:end - k + 20]
             for y in tails[q]:
                 if w.startswith(y):
-                    found[y] = found.get(y, 0) + 1
+                    found[y] += 1
     k = len(pieces)
     met = [b - a * k for a, b in zip(before, met)]
     for i in range(n - 1, 0, -1):
         met[fall[i]] += met[i]
 
-    for p in patterns:
-        k = len(p)
-        if k == 1:
-            found[p] = met[p[0] + 1]
-        elif k == 2:
-            found[p] = met[27 + p[0] * 26 + p[1]]
-        elif k == 3:
-            a, b, c = p
-            found[p] = met[two[a][b][c][26]]
-        elif p in number:
-            found[p] = met[number[p]]
-    return found
+    number.update(zip(found, range(n, n + len(found))))
+    met += found.values()
+    return map(met.__getitem__, map(number.__getitem__, patterns))
+
+
+def look(patterns, text, start):
+    """The same for a short list: one search of the text for each pattern. A search that may meet overlapping places
+    goes on one letter further each time."""
+    found = {}
+    for p in set(patterns):
+        n = text.count(p, start)
+        if n and any([p.endswith(p[:k]) for k in range(1, len(p))]):
+            n = 0
+            i = text.find(p, start)
+            while i > 0:
+                n += 1
+                i = text.find(p, i + 1)
+        found[p] = n
+    return map(found.__getitem__, patterns)
 
 
 def main():
+    gc.disable()
     source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     for name in os.listdir(source):
@@ -179,11 +199,14 @@ def main():
                 data = f.read()
             head = data.index(10)
             text = data.rindex(10, 0, -1) + 1
-            data = data.translate(bytes([26 if c == 10 else (c - 97) % 256 for c in range(256)]))
-            patterns = data[head + 1:text - 1].split(b'\x1a')
-            found = count(set(patterns), data, text)
+            patterns = data[head + 1:text - 1].split(b'\n')
+            if len(patterns) < 70:
+                counts = look(patterns, data, text)
+            else:
+                data = data.translate(bytes([26 if c == 10 else (c - 97) % 256 for c in range(256)]))
+                counts = count(data[head + 1:text - 1].split(b'\x1a'), data, text)
             with open(target + '/' + name[:-3] + '.out', 'w') as f:
-                f.write('\n'.join([str(found.get(p, 0)) for p in patterns]) + '\n')
+                f.write('\n'.join(map(str, counts)))
 
 
 main()
