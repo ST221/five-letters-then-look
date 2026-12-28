@@ -37,7 +37,8 @@ def count(patterns, text, start):
     # are not random letters. Four letters are compared as one integer.
     begin = set(map(itemgetter(slice(4)), set(patterns)))
     level = [q for q in begin if len(q) > 3]
-    x = b''.join([text[i:i + 60] for i in range(start, len(text) - 60, 2000) if len(set(text[i:i + 40])) < 17]) + b'....'
+    x = b''.join([x for x in [text[i:i + 60] for i in range(start, len(text) - 60, 2000)]
+                  if len(set(x[:40])) < 17 or x[:4] in x[4:]]) + b'....'
     often = set()
     for i in range(4):
         often.update(memoryview(x)[i:i - 4].cast('I'))
