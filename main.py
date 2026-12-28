@@ -13,7 +13,7 @@ import os
 from _operator import add
 from sys import getrefcount
 
-PIECE = 1 << 18
+PIECE = 1 << 19
 
 
 def walk(s, letters):
@@ -39,7 +39,7 @@ def count(patterns, text, start):
     often = set()
     for i in range(start, len(text), 2000):
         x = text[i:i + 60]
-        if len(set(x)) < 18:
+        if len(set(x[:40])) < 17:
             often.update([x[j:j + 4] for j in range(57)])
 
     # States of one and two letters: all of them. The last item of a row is the state's number.
@@ -62,7 +62,7 @@ def count(patterns, text, start):
     # Three letters. A new state's row starts as the row of the state it falls back to, once that one is complete.
     number = {bytes([a]): a + 1 for a in letters}
     number.update([(bytes([a, b]), 27 + a * 26 + b) for a in letters for b in letters])
-    level = sorted({p[:3] for p in once if len(p) > 2})
+    level = list({p[:3] for p in once if len(p) > 2})
     number.update(zip(level, range(n, n + len(level))))
     new = [[] for q in level]
     for x, (a, b, c) in zip(new, level):
@@ -75,7 +75,7 @@ def count(patterns, text, start):
     states += new
 
     # Four letters: the same.
-    level = sorted({p[:4] for p in once if len(p) > 3})
+    level = list({p[:4] for p in once if len(p) > 3})
     number.update(zip(level, range(n, n + len(level))))
     new = [[] for q in level]
     old = []
@@ -175,22 +175,34 @@ def count(patterns, text, start):
 
 def look(patterns, text, start):
     """The same for a short list: one search of the text for each pattern. A search that may meet overlapping places
-    goes on one letter further each time."""
+    goes on one letter further each time. If there are thousands of those, or the letters are known already, one long
+    integer a letter, with a bit for each place where the letter stands, answers sooner."""
     found = {}
+    places = {}
     for p in set(patterns):
-        n = text.count(p, start)
-        if n and any([p.endswith(p[:k]) for k in range(1, len(p))]):
-            n = 0
-            i = text.find(p, start)
-            while i > 0:
-                n += 1
-                i = text.find(p, i + 1)
+        known = places.keys() >= set(p)
+        n = known or text.count(p, start)
+        if n and (known or any([p.endswith(p[:k]) for k in range(1, len(p))])):
+            if known or n > 3000:
+                n = -1
+                for k, c in enumerate(p):
+                    if c not in places:
+                        places[c] = int(text[start:].translate(b'0' * c + b'1' + b'0' * (255 - c)), 2)
+                    n &= places[c] << k
+                n = n.bit_count()
+            else:
+                n = 0
+                i = text.find(p, start)
+                while i > 0:
+                    n += 1
+                    i = text.find(p, i + 1)
         found[p] = n
     return map(found.__getitem__, patterns)
 
 
 def main():
     gc.disable()
+    bytes(1 << 24)  # A block this large, freed again, tells the C library to keep freed memory for the next list.
     source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     for name in os.listdir(source):
