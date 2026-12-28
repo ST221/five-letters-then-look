@@ -10,7 +10,7 @@ stand in the machine whole.
 """
 import gc
 import os
-from _operator import add
+from _operator import add, itemgetter
 from sys import getrefcount
 
 PIECE = 1 << 19
@@ -33,14 +33,15 @@ def count(patterns, text, start):
             notes.append((left(), self.key))
             return self.row[c]
 
-    once = set(patterns)
-
-    # A sample of the stretches that are not random letters: their groups of four.
+    # The beginnings of up to four letters. Those of four are often there if they stand in a sample of the stretches that
+    # are not random letters. Four letters are compared as one integer.
+    begin = set(map(itemgetter(slice(4)), set(patterns)))
+    level = [q for q in begin if len(q) > 3]
+    x = b''.join([text[i:i + 60] for i in range(start, len(text) - 60, 2000) if len(set(text[i:i + 40])) < 17]) + b'....'
     often = set()
-    for i in range(start, len(text), 2000):
-        x = text[i:i + 60]
-        if len(set(x[:40])) < 17:
-            often.update([x[j:j + 4] for j in range(57)])
+    for i in range(4):
+        often.update(memoryview(x)[i:i - 4].cast('I'))
+    often = {q for q, k in zip(level, memoryview(b''.join(level)).cast('I')) if k in often}
 
     # States of one and two letters: all of them. The last item of a row is the state's number.
     letters = range(26)
@@ -62,7 +63,8 @@ def count(patterns, text, start):
     # Three letters. A new state's row starts as the row of the state it falls back to, once that one is complete.
     number = {bytes([a]): a + 1 for a in letters}
     number.update([(bytes([a, b]), 27 + a * 26 + b) for a in letters for b in letters])
-    level = list({p[:3] for p in once if len(p) > 2})
+    four = level
+    level = [q for q in set(map(itemgetter(slice(3)), begin)) if len(q) > 2]
     number.update(zip(level, range(n, n + len(level))))
     new = [[] for q in level]
     for x, (a, b, c) in zip(new, level):
@@ -75,7 +77,7 @@ def count(patterns, text, start):
     states += new
 
     # Four letters: the same.
-    level = list({p[:4] for p in once if len(p) > 3})
+    level = four
     number.update(zip(level, range(n, n + len(level))))
     new = [[] for q in level]
     old = []
@@ -95,7 +97,7 @@ def count(patterns, text, start):
     deep = []
     found = {}
     tails = {}
-    for p in once:
+    for p in set(patterns):
         if len(p) > 4:
             if p[:4] in often:
                 deep.append(p)
