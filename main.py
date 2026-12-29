@@ -10,11 +10,12 @@ stand in the machine whole.
 """
 import gc
 import os
-from _operator import add, itemgetter
+from _collections import deque
+from _operator import add, itemgetter, sub
 from sys import getrefcount
 
 PIECE = 1 << 19
-SMALL = 4000  # Bytes. Below, one search a pattern.
+CODE = bytes([26 if c == 10 else (c - 97) % 256 for c in range(256)])  # A letter to its number, a line end to 26.
 
 
 def walk(s, letters):
@@ -22,194 +23,168 @@ def walk(s, letters):
     return [s := s[c] for c in letters]
 
 
-def count(patterns, text, start):
-    """How often each pattern (letters 0 to 25) stands in text[start:], in their order. The text ends with a 26."""
-    notes = []
+def main():
+    source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
+    target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
+    name = [f for f in os.listdir(source) if f[-3:] == '.in'][0]
+    with open(source + '/' + name, 'rb') as f:
+        data = f.read().translate(CODE)
+    start = data.rindex(26, 0, -1) + 1
+    patterns = data[data.index(26) + 1:start - 1].split(b'\x1a')
+
+    # Beginnings of four letters that stand in a sample of the stretches that are not random letters, as integers.
+    x = b''.join([x for x in [data[i:i + 40] for i in range(start, len(data) - 40, 2000)]
+                  if len(set(x[:40])) < 17 or x[:4] in x[4:]]) + b'....'
+    often = set()
+    for i in range(4):
+        often.update(memoryview(x)[i:i - 4].cast('I'))
+
+    # What stands in the machine: patterns whole, or five letters; tails: the patterns with these five letters.
+    whole = set(patterns)
+    deep = [p for p in whole if len(p) > 4]
+    whole.difference_update(deep)
+    counts = {}
+    tails = {}
+    for p, k in zip(deep, memoryview(b''.join([p[:4] for p in deep])).cast('I')):
+        if k in often:
+            whole.add(p)
+        else:
+            counts[p] = 0
+            q = p[:5]
+            if q in tails:
+                tails[q].append(p)
+            else:
+                tails[q] = [p]
 
     class Mark:
-        """A state with something to compare; row is the state to go on from (a list, or another Mark)."""
+        """A state with something to compare; row is the state to go on from."""
         __slots__ = 'row', 'key'
 
         def __getitem__(self, c):
             notes.append((left(), self.key))
             return self.row[c]
 
-    # The beginnings of up to four letters. Those of four are often there if they stand in a sample of the stretches that
-    # are not random letters. Four letters are compared as one integer.
-    begin = set(map(itemgetter(slice(4)), set(patterns)))
-    level = [q for q in begin if len(q) > 3]
-    x = b''.join([x for x in [text[i:i + 60] for i in range(start, len(text) - 60, 2000)]
-                  if len(set(x[:40])) < 17 or x[:4] in x[4:]]) + b'....'
-    often = set()
-    for i in range(4):
-        often.update(memoryview(x)[i:i - 4].cast('I'))
-    often = {q for q, k in zip(level, memoryview(b''.join(level)).cast('I')) if k in often}
-
-    # States of one and two letters: all of them. The last item of a row is the state's number.
+    # A state is a list: its 26 next states and, last, how often it was met. All states of one and two letters are there.
     letters = range(26)
-    two = [[[] for b in letters] for a in letters]
-    root = two + [0]
-    states = [root] + two
-    fall = [0] * 27
-    n = 27
-    for a in letters:
-        for b, x in enumerate(two[a], 1):
-            x += two[b - 1]
-            x.append(n)
-            n += 1
-        states += two[a]
-        fall += range(1, 27)
-    for a in letters:
-        two[a].append(a + 1)
+    root = []
+    root += [[] for a in letters]
+    root.append(0)
+    states = root[:26]
+    falls = [root] * 26
+    for x in states[:]:
+        x += [[] for a in letters]
+        x.append(0)
+        states += x[:26]
+        falls += root[:26]
+    deque(map(list.extend, states[26:], falls[26:]), 0)
+    marks = []
+    ends = []
+    last = []
+    level = []
+    at = []
+    for p in whole:
+        x = root[p[0]]
+        if len(p) > 1:
+            x = x[p[1]]
+            if len(p) > 2:
+                level.append(p)
+                at.append(x)
+                continue
+        ends.append(p)
+        last.append(x)
+    level += tails
+    at += [root[q[0]][q[1]] for q in tails]
 
-    # Three letters. A new state's row starts as the row of the state it falls back to, once that one is complete.
-    number = {bytes([a]): a + 1 for a in letters}
-    number.update([(bytes([a, b]), 27 + a * 26 + b) for a in letters for b in letters])
-    four = level
-    level = [q for q in set(map(itemgetter(slice(3)), begin)) if len(q) > 2]
-    number.update(zip(level, range(n, n + len(level))))
-    new = [[] for q in level]
-    for x, (a, b, c) in zip(new, level):
-        two[a][b][c] = x
-    for x, (a, b, c) in zip(new, level):
-        x += two[b][c]
-        fall.append(x[26])
-        x[26] = n
-        n += 1
-    states += new
-
-    # Four letters: the same.
-    level = four
-    number.update(zip(level, range(n, n + len(level))))
-    new = [[] for q in level]
-    old = []
-    for x, (a, b, c, d) in zip(new, level):
-        s = two[a][b][c]
-        old.append(s[d])
-        s[d] = x
-    for x, s in zip(new, old):
-        x += s
-        fall.append(x[26])
-        x[26] = n
-        n += 1
-    states += new
-    rows = dict(zip(level, new))
-
-    # Longer ones: whole, or a Mark after five letters.
-    deep = []
-    found = {}
-    tails = {}
-    for p in set(patterns):
-        if len(p) > 4:
-            if p[:4] in often:
-                deep.append(p)
-            else:
-                q = p[:5]
-                found[p] = 0
-                if q in tails:
-                    tails[q].append(p)
-                else:
-                    tails[q] = [p]
-    for q in tails:
-        s = rows[q[:4]]
-        x = Mark()
-        x.key = q
-        x.row = r = s[q[4]]
-        s[q[4]] = x
-        fall.append(r[26])
-        states.append(x)
-        n += 1
-    k = 5
-    while level := {p[:k] for p in deep if len(p) >= k}:
+    # Longer ones. A new state starts empty and is filled when its level is complete, from the state it falls back to: that
+    # is the one that stood in its place before.
+    k = 2
+    while level:
         new = []
-        for q in level:
-            s = rows[q[:-1]]
-            c = q[-1]
-            r = s[c]
-            s[c] = x = []
-            if r.__class__ is Mark:  # A place to note inside a pattern that stands whole.
-                s[c] = m = Mark()
-                m.key = r.key
-                m.row = x
-                states.append(m)
-                r = r.row
+        old = []
+        longer = []
+        on = []
+        size = k + 1
+        for p, s in zip(level, at):
+            c = p[k]
+            x = s[c]
+            if x:  # Not empty, so not made in this level: a state to fall back to.
+                r = x
+                if x.__class__ is Mark:
+                    r = x.row
+                    if r:  # A place to note inside a pattern that stands whole.
+                        s[c] = m = Mark()
+                        m.key = x.key
+                        m.row = x = []
+                        marks.append(m)
+                        old.append(r)
+                        new.append(x)
+                    else:
+                        x = r
+                elif k == 4 and p in tails:
+                    s[c] = m = Mark()
+                    m.key = p
+                    m.row = x
+                    marks.append(m)
+                    continue
+                else:
+                    old.append(x)
+                    s[c] = x = []
+                    new.append(x)
+            if len(p) == size:
+                ends.append(p)
+                last.append(x)
             else:
-                states.append(x)
-            new.append((x, r))
-        for q, (x, s) in zip(level, new):
-            x += s
-            fall.append(x[26])
-            x[26] = number[q] = n
-            rows[q] = x
-            n += 1
-        k += 1
+                longer.append(p)
+                on.append(x)
+        deque(map(list.extend, new, old), 0)
+        states += new
+        falls += old
+        level = longer
+        at = on
+        k = size
 
-    s = x = r = m = old = rows = new = None
-    # The walk goes in pieces, so that the list of the states met uses the same memory again and again. References are
-    # counted after each piece; those from the rows themselves, counted once without a walk, come off at the end.
-    before = list(map(getrefcount, states))
-    met = [0] * n
+    # The walk goes in pieces, so that the list of the states met uses the same memory again. References are counted after
+    # each piece; those that are there without a walk come off.
+    s = x = r = m = new = old = level = longer = at = on = None
+    all = states + marks
+    before = list(map(getrefcount, all))
+    met = None
     s = root
-    pieces = range(start, len(text), PIECE)
-    for i in pieces:
-        x = text[i:i + PIECE]
-        end = i + len(x) - 6
-        x = iter(x)
-        left = x.__length_hint__
-        notes = []
-        way = walk(s, x)
-        s = root
-        met = list(map(add, met, map(getrefcount, states)))
-        s = way[-1]
+    for i in range(start, len(data), PIECE):
         way = None
+        y = data[i:i + PIECE]
+        end = i + len(y) - 6
+        y = iter(y)
+        left = y.__length_hint__
+        notes = []
+        way = walk(s, y)
+        s = None
+        now = map(sub, map(getrefcount, all), before)
+        met = list(map(add, met, now) if met else now)
+        s = way[-1]
         for k, q in notes:
-            w = text[end - k:end - k + 20]
+            w = data[end - k:end - k + 20]
             for y in tails[q]:
                 if w.startswith(y):
-                    found[y] += 1
-    k = len(pieces)
-    met = [b - a * k for a, b in zip(before, met)]
-    for i in range(n - 1, 0, -1):
-        met[fall[i]] += met[i]
+                    counts[y] += 1
 
-    number.update(zip(found, range(n, n + len(found))))
-    met += found.values()
-    return map(met.__getitem__, map(number.__getitem__, patterns))
-
-
-def look(patterns, text, start):
-    """The same for a small file, where building the machine would cost more than the walk: one search of the text after
-    another for each pattern, each from one letter after the last place found."""
-    counts = []
-    for p in patterns:
-        n = 0
-        i = text.find(p, start)
-        while i > 0:
-            n += 1
-            i = text.find(p, i + 1)
-        counts.append(n)
-    return counts
+    # What a state stands for ends with what the state it falls back to stands for. The longest come first.
+    k = len(states)
+    for m, a in zip(marks, met[k:]):
+        m.row[26] += a
+    del met[k:]
+    for a in met, states, falls:
+        a.reverse()
+    for x, r, a in zip(states, falls, met):
+        if a := x[26] + a:
+            x[26] = a
+            r[26] += a
+    counts.update(zip(ends, map(itemgetter(26), last)))
+    with open(target + '/' + name[:-3] + '.out', 'w') as f:
+        f.write('%d\n' * len(patterns) % tuple(map(counts.__getitem__, patterns)))
 
 
-def main():
-    gc.disable()
-    bytes(1 << 24)  # A block this large, freed again, tells the C library to keep freed memory for the next list.
-    source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
-    target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
-    for name in os.listdir(source):
-        if name[-3:] == '.in':
-            with open(source + '/' + name, 'rb') as f:
-                data = f.read()
-            head = data.index(10)
-            text = data.rindex(10, 0, -1) + 1
-            if len(data) < SMALL:
-                counts = look(data[head + 1:text - 1].split(b'\n'), data, text)
-            else:
-                data = data.translate(bytes([26 if c == 10 else (c - 97) % 256 for c in range(256)]))
-                counts = count(data[head + 1:text - 1].split(b'\x1a'), data, text)
-            with open(target + '/' + name[:-3] + '.out', 'w') as f:
-                f.write('\n'.join(map(str, counts)))
-
-
+gc.disable()
+bytes(1 << 24)  # A block this large, freed again, tells the C library to keep freed memory for the next list.
 main()
 os._exit(0)
