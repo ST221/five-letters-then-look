@@ -6,8 +6,10 @@ comprehension that keeps every state it meets; how often a state was met is then
 import gc
 import os
 from _collections import deque
+from _operator import add, sub
 from sys import getrefcount
 
+PIECE = 1 << 20
 END = b'\x1a'
 CODE = bytes(10) + END + bytes(86) + bytes(range(26)) + bytes(133)  # A letter to its number, a line end to 26.
 
@@ -66,12 +68,19 @@ def main():
         here = after
     ends.append(here)
 
-    # The walk. References that are there without it come off.
+    # The walk goes in pieces, so that the list of the states met uses the same memory again. References are counted after
+    # each piece; those that are there without a walk come off.
     before = list(map(getrefcount, states))
+    here = None
     s = root
-    met = [s := s[c] for c in text[start:stop]]
-    s = 0
-    here = [a - i for a, i in zip(map(getrefcount, states), before)]
+    for i in range(start, stop, PIECE):
+        met = None
+        met = [s := s[c] for c in text[i:min(i + PIECE, stop)]]
+        s = None
+        after = map(sub, map(getrefcount, states), before)
+        here = list(map(add, here, after) if here else after)
+        s = met[-1]
+    s = after = None
 
     # What a state stands for ends with what the state it falls back to stands for. The longest come first. Nobody walks
     # any more, so place 0 of a state now holds its number.
@@ -94,4 +103,5 @@ def main():
 
 
 gc.disable()
+bytes(1 << 24)  # A block this large, freed again, tells the C library to keep freed memory for the next list.
 main()
