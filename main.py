@@ -1,204 +1,233 @@
 """Count every pattern of a list in one text (make.fun, Pattern Matching Sprint).
 
-One Aho-Corasick machine, whose states are plain lists of their 26 next states. The text is walked in one list
+One Aho-Corasick machine, whose states are plain lists of their next states. The text is walked in one list
 comprehension that keeps every state it meets; how often a state was met is then the number of references to it.
+
+To keep the machine small, most patterns stand in it by their first five letters only. Such a state is not a list but a
+Mark: the walk calls its __getitem__, which notes the place, and the rest of the pattern is compared there afterwards.
+Patterns that begin like the repetitive stretches of the text (found by a small sample) would be noted too often, so they
+stand in the machine whole.
+
+In a sandbox a page of memory used for the first time costs as much as walking hundreds of letters. So the text is read in
+pieces and never held whole, and the list of the states met uses the same memory again for each piece.
 """
 import gc
 import os
 from _collections import deque
-from _operator import add
+from _operator import add, itemgetter
 from sys import getrefcount
 
-PIECE = 1 << 18  # Smaller ones need less memory, but the references are counted more often.
-LETTER = bytes(range(97, 123)) + bytes(230)
-END = b'\x1a'
-CODE = bytes(10) + END + bytes(86) + bytes(range(26)) + bytes(133)  # A letter to its number, a line end to 26.
+PIECE = 1 << 18
+CODE = bytes([26 if c == 10 else (c - 97) % 256 for c in range(256)])  # A letter to its number, a line end to 26.
 
 
-class Cut(list):
-    """A state in which some long pattern has its first five letters behind it; tails: what these patterns go on with, and
-    how often each was found."""
-    __slots__ = ('tails',)
+def pieces(file, text, size):
+    """The size letters from text on, as numbers, in pieces. Each but the last has at least 32, also if a read stops short."""
+    while size:
+        while len(text) < 32 and len(text) < size:
+            text += os.read(file, PIECE) or b'?' * size    # the file never ends here
+        y = text[:size].translate(CODE)
+        size -= len(y)
+        text = None
+        yield y
+        y = None
+        text = os.read(file, PIECE) if size else b''
 
 
-def compare(state, c):
-    """The walk leaves a Cut with the letter c, which it has just read: compare the tails with the text from c on. In the
-    walk, and only there, this is what state[c] does for a Cut. No tail has more than 15 letters; where fewer are left in
-    the piece, it is put off until the next piece is there."""
-    global left
-    left -= 5 + len(state.tails)
-    if left < 0:
-        raise OverflowError
-    i = len(text) - walk.__length_hint__() - 1
-    if i + 15 > len(text):
-        late.append((state.tails, text[i:]))
-    else:
-        for x in state.tails:
-            if text.startswith(x, i):
-                state.tails[x] += 1
-    return row(state, c)
+def walk(s, letters):
+    """The states met from s on, one a letter. A function of its own: its names are few, which makes the loop faster."""
+    return [s := s[c] for c in letters]
 
 
 def main(cutting):
-    global text, walk, late
-    # The names of the busy loops come first: the interpreter is quicker with the first 16 names of a function.
-    q = c = h = s = f = a = i = new = fall = after = here = None
-
     source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     name = [f for f in os.listdir(source) if f[-3:] == '.in'][0]
-    # The text is read in pieces and never held whole: in a sandbox a page of memory used for the first time costs as much
-    # as walking hundreds of letters. The first piece holds the patterns, n lines after the line with their number.
+    # The first read holds the patterns, n lines after the line with their number, and mostly some of the text.
     file = os.open(source + '/' + name, os.O_RDONLY)
-    stop = os.fstat(file).st_size
     text = os.read(file, PIECE)
+    while b'\n' not in text:
+        text += os.read(file, PIECE)
     i = text.index(10) + 1
     n = int(text[:i])
     while text.count(10) <= n:
         text += os.read(file, PIECE)
-    patterns = text[i:].split(b'\n', n)
-    text = patterns.pop() or os.read(file, PIECE)
+    patterns = text.translate(CODE)[i:].split(b'\x1a', n)
+    text = text[len(text) - len(patterns.pop()):]
     start = os.lseek(file, 0, os.SEEK_CUR) - len(text)
-    patterns = b'\n'.join(patterns).translate(CODE).split(END)
+    stop = os.fstat(file).st_size
+    stop -= os.pread(file, 1, stop - 1) == b'\n'
 
-    # The numbers of the patterns by length, the longest first. So at each depth the patterns that still go on stand in
-    # front, and the letters at this depth are a few slices of the patterns of each length written one after another.
-    # A pattern of eight letters or more is cut after five when it is probably rare: it has more than five different letters
-    # at its beginning, and its first five stand nowhere in a small sample of the text. The machine gets the first four of
-    # them as one more pattern of its own, and the fifth leads to a Cut.
-    size = len(patterns)
-    bins = [[] for i in range(21)]
+    # Beginnings of four letters that stand in a sample of the stretches that are not random letters, as integers.
+    x = b''.join([x for x in [os.pread(file, 40, i).translate(CODE) for i in range(start, stop - 40, 2000)]
+                  if len(set(x)) < 17 or x[:4] in x[4:]]) + b'....'
+    often = set()
+    for i in range(4):
+        often.update(memoryview(x)[i:i - 4].cast('I'))
+
+    # What stands in the machine: patterns whole, or five letters; tails: the patterns with these five letters.
+    whole = set(patterns)
+    deep = [p for p in whole if len(p) > 4]
+    whole.difference_update(deep)
+    counts = {}
     tails = {}
-    cut = []
-    c = (stop - start) // 400 + 1
-    sample = {s[i:i + 5] for i in range(start, stop, c) for s in (os.pread(file, 17, i).translate(CODE),) for i in range(13)}
-    for i, s in enumerate(patterns):
-        c = len(s)
-        if c > 7 and cutting and (q := s[:5]) not in sample and len({*s[:8]}) > 5:
-            s = s[5:].translate(LETTER)
-            if q in tails:
-                tails[q][s] = 0
-            else:
-                tails[q] = {s: 0}
-            cut.append((i, q, s))
+    for p, k in zip(deep, memoryview(b''.join([p[:4] for p in deep])).cast('I')):
+        if k in often or not cutting:
+            whole.add(p)
         else:
-            bins[c].append(i)
-    if tails:
-        bins[4] += range(size, size + len(tails))
-        patterns += [q[:4] for q in tails]
-    order = []
-    groups = []
-    for k in range(20, 0, -1):
-        if bins[k]:
-            order += bins[k]
-            groups.append((k, b''.join([patterns[i] for i in bins[k]])))
+            counts[p] = 0
+            q = p[:5]
+            if q in tails:
+                tails[q] += p,
+            else:
+                tails[q] = p,
 
-    # The machine, level by level. here: the state each pattern has reached. A new state starts empty, which also says that
-    # it was made in this level; it is filled from the state that stood in its place before, the one it falls back to.
-    root = [0] * 26
-    root[:] = [root] * 26
-    here = [root] * len(patterns)
-    states = []
-    falls = []
+    class Mark:
+        """A state with something to compare; row is the state to go on from."""
+        __slots__ = 'row', 'key'
+
+        def __getitem__(self, c):
+            notes.append((left(), self.key))
+            return self.row[c]
+
+    # A state is a list of its 26 next states. All states of one and two letters are there.
+    letters = range(26)
+    root = []
+    root += [[] for a in letters]
+    states = root[:]
+    falls = [root] * 26
+    for x in states[:]:
+        x += [[] for a in letters]
+        states += x
+        falls += root
+    deque(map(list.extend, states[26:], falls[26:]), 0)
+    marks = []
     ends = []
-    for k in range(max(groups[0][0], 5) if tails else groups[0][0]):
-        column = b''.join([x[k::n] for n, x in groups if n > k])
-        ends.append(here[len(column):])
+    last = []
+    level = []
+    at = []
+    for p in whole:
+        x = root[p[0]]
+        if len(p) > 1:
+            x = x[p[1]]
+            if len(p) > 2:
+                level.append(p)
+                at.append(x)
+                continue
+        ends.append(p)
+        last.append(x)
+    level += tails
+    at += [root[q[0]][q[1]] for q in tails]
+
+    # Longer ones. A new state starts empty and is filled when its level is complete, from the state it falls back to: that
+    # is the one that stood in its place before.
+    k = 2
+    while level:
         new = []
-        fall = []
-        after = []
-        if k == 4 and tails:  # The patterns that end here with four letters; those of the cut ones stand last.
-            for q, s in zip(ends[4][-len(tails):], tails):
-                fall.append(q[s[4]])
-                q[s[4]] = h = Cut()
-                h.tails = tails[s]
-                new.append(h)
-        for q, c in zip(here, column):
-            h = q[c]
-            if h:
-                fall.append(h)
-                if h.__class__ is Cut:  # The new state ends with the five letters too, so the same is to compare there.
-                    s = h.tails
-                    h = Cut()
-                    h.tails = s
+        old = []
+        longer = []
+        on = []
+        size = k + 1
+        for p, s in zip(level, at):
+            c = p[k]
+            x = s[c]
+            if x:  # Not empty, so not made in this level: a state to fall back to.
+                r = x
+                if x.__class__ is Mark:
+                    r = x.row
+                    if r:  # A place to note inside a pattern that stands whole.
+                        s[c] = m = Mark()
+                        m.key = x.key
+                        m.row = x = []
+                        marks.append(m)
+                        old.append(r)
+                        new.append(x)
+                    else:
+                        x = r
+                elif k == 4 and p in tails:
+                    s[c] = m = Mark()
+                    m.key = p
+                    m.row = x
+                    marks.append(m)
+                    continue
                 else:
-                    h = []
-                q[c] = h
-                new.append(h)
-            after.append(h)
-        deque(map(list.extend, new, fall), 0)
+                    old.append(x)
+                    s[c] = x = []
+                    new.append(x)
+            if len(p) == size:
+                ends.append(p)
+                last.append(x)
+            else:
+                longer.append(p)
+                on.append(x)
+        deque(map(list.extend, new, old), 0)
         states += new
-        falls += fall
-        here = after
-    ends.append(here)
+        falls += old
+        level = longer
+        at = on
+        k = size
 
-    # The walk goes in pieces, so that the list of the states met uses the same memory again. References are counted after
-    # each piece; those that are there without a walk come off at the end, once for each piece. So from here on no name
-    # but these tables may hold a state.
-    c = h = s = f = a = i = None
-    q = 0  # The pieces walked.
+    # References are counted after each piece; those that are there without a walk come off at the end, once for each
+    # piece. So from here on no name but these tables may hold a state.
+    p = s = x = r = m = new = old = level = longer = at = on = None
+    # Tables that are not needed any more go first: the list of the states met takes their room.
+    whole = deep = often = None
+    states += marks
     before = list(map(getrefcount, states))
-    here = None
+    met = None
+    n = work = 0
     s = root
-    late = []
-    if tails:
-        Cut.__getitem__ = compare
-    while text:
-        start += len(text)
-        if start >= stop and text[-1] == 10:
-            text = text[:-1]
-            if not text:
-                break
-        met = None
-        walk = iter(text.translate(CODE))
-        met = [s := s[c] for c in walk]
+    # What is noted is looked up when the next piece is there: it may begin in the piece before and go on in the next one.
+    past = b'\x1a' * 5
+    text = pieces(file, text, stop - start)
+    here = next(text, b'')
+    while here:
+        y = iter(here)
+        left = y.__length_hint__
+        notes = []
+        way = walk(s, y)
         s = None
-        after = map(getrefcount, states)
-        here = list(map(add, here, after) if here else after)
-        s = met[-1]
-        q += 1
-        walk = met = None
-        i = late
-        late = []
-        text = os.read(file, PIECE)
-        for h, a in i:
-            a += text[:15].partition(b'\n')[0]
-            for c in h:
-                if a.startswith(c):
-                    h[c] += 1
-    if tails:
-        del Cut.__getitem__
-    s = after = None
+        met = list(map(add, met, map(getrefcount, states)) if met else map(getrefcount, states))
+        s = way[-1]
+        way = left = y = None
+        n += 1
+        end = len(here) - 1
+        after = next(text, b'')
+        here = past + here + after[:20]
+        for k, q in notes:
+            w = here[end - k:end - k + 20]
+            m = tails[q]
+            work += 5 + len(m)
+            if work > 130000:    # The sample missed a beginning that comes often: whole patterns cost less.
+                return False
+            for y in m:
+                if w.startswith(y):
+                    counts[y] += 1
+        past = here[end + 1:end + 6]
+        here = after
+    if s.__class__ is Mark and s.key in counts:    # Five letters that end with the text: no letter calls the Mark.
+        counts[s.key] += 1
 
-    # What a state stands for ends with what the state it falls back to stands for. The longest come first. Nobody walks
-    # any more, so place 0 of a state now holds its number.
+    # What a state stands for ends with what the state it falls back to stands for. The longest come first. Nobody walks any
+    # more, so place 0 of a state now holds its number.
     root[0] = 0
-    for h, a, f in zip(states, here, before):
-        h[0] = a - q * f
+    k = len(falls)
+    del states[k:]
+    for x, a, y in zip(states, met, before):
+        x[0] = a - n * y
+    for m, a, y in zip(marks, met[k:], before[k:]):
+        m.row[0] += a - n * y
     states.reverse()
     falls.reverse()
-    for h, f in zip(states, falls):
-        f[0] += h[0]
-    counts = [0] * len(patterns)
-    ends.reverse()
-    i = iter(order)
-    for x in ends:
-        for h, a in zip(x, i):
-            counts[a] = h[0]
-    for i, q, s in cut:
-        counts[i] = tails[q][s]
-    del counts[size:]
-    with open(target + '/' + name[:-3] + '.out', 'wb', 0) as file:
-        file.write(b'%d\n' * size % tuple(counts))
-    os._exit(0)  # Every answer is written and the file closed; the lists are not taken apart.
+    for x, r in zip(states, falls):
+        r[0] += x[0]
+    counts.update(zip(ends, map(itemgetter(0), last)))
+    with open(target + '/' + name[:-3] + '.out', 'w') as f:
+        f.write('%d\n' * len(patterns) % tuple(map(counts.__getitem__, patterns)))
+    return True
 
 
 gc.disable()
 bytes(1 << 24)  # A block this large, freed again, tells the C library to keep freed memory for the next list.
-row = list.__getitem__
-left = 130000  # How much may be compared, in tails, with 5 for the call: then it costs more than whole patterns would.
-try:
-    main(True)
-except OverflowError:  # The sample missed a beginning that comes often. Once more, with every pattern whole.
-    del Cut.__getitem__
-    main(False)
+main(True) or main(False)
+os._exit(0)
