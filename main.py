@@ -65,22 +65,16 @@ def main(cutting):
     for i in range(4):
         often.update(memoryview(x)[i:i - 4].cast('I'))
 
-    # What stands in the machine: patterns whole, or five letters; tails: the patterns with these five letters.
+    # What stands in the machine: patterns whole, or five letters; counts: for now the patterns that stand there by five.
     whole = set(patterns)
     deep = [p for p in whole if len(p) > 4]
     whole.difference_update(deep)
     counts = {}
-    tails = {}
     for p, k in zip(deep, memoryview(b''.join([p[:4] for p in deep])).cast('I')):
         if k in often or not cutting:
             whole.add(p)
         else:
             counts[p] = 0
-            q = p[:5]
-            if q in tails:
-                tails[q] += p,
-            else:
-                tails[q] = p,
 
     class Mark:
         """A state with something to compare; row is the state to go on from."""
@@ -116,11 +110,13 @@ def main(cutting):
                 continue
         ends.append(p)
         last.append(x)
-    level += tails
-    at += [root[q[0]][q[1]] for q in tails]
+    level += counts
+    at += [root[p[0]][p[1]] for p in counts]
 
     # Longer ones. A new state starts empty and is filled when its level is complete, from the state it falls back to: that
-    # is the one that stood in its place before.
+    # is the one that stood in its place before. A Mark takes the place of a state of five letters. Patterns that share these
+    # letters go down together and meet at the Mark, so no table of the beginnings is needed: its key is the pattern, or a
+    # tuple of them.
     k = 2
     while level:
         new = []
@@ -134,6 +130,10 @@ def main(cutting):
             if x:  # Not empty, so not made in this level: a state to fall back to.
                 r = x
                 if x.__class__ is Mark:
+                    if k == 4:  # Made in this level, as no state of four letters or less has a Mark to fall back to.
+                        r = x.key
+                        x.key = (r, p) if r.__class__ is bytes else (*r, p)
+                        continue
                     r = x.row
                     if r:  # A place to note inside a pattern that stands whole.
                         s[c] = m = Mark()
@@ -144,7 +144,7 @@ def main(cutting):
                         new.append(x)
                     else:
                         x = r
-                elif k == 4 and p in tails:
+                elif k == 4 and p in counts:
                     s[c] = m = Mark()
                     m.key = p
                     m.row = x
@@ -194,9 +194,10 @@ def main(cutting):
         end = len(here) - 1
         after = next(text, b'')
         here = past + here + after[:20]
-        for k, q in notes:
+        for k, m in notes:
             w = here[end - k:end - k + 20]
-            m = tails[q]
+            if m.__class__ is bytes:
+                m = m,
             work += 5 + len(m)
             if work > 130000:    # The sample missed a beginning that comes often: whole patterns cost less.
                 return False
@@ -205,8 +206,10 @@ def main(cutting):
                     counts[y] += 1
         past = here[end + 1:end + 6]
         here = after
-    if s.__class__ is Mark and s.key in counts:    # Five letters that end with the text: no letter calls the Mark.
-        counts[s.key] += 1
+    if s.__class__ is Mark:    # Five letters that end with the text: no letter calls the Mark.
+        for y in (s.key,) if s.key.__class__ is bytes else s.key:
+            if len(y) == 5:
+                counts[y] += 1
 
     # What a state stands for ends with what the state it falls back to stands for. The longest come first. Nobody walks any
     # more, so place 0 of a state now holds its number.
