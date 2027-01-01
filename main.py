@@ -81,7 +81,7 @@ def main(cutting):
         __slots__ = 'row', 'key'
 
         def __getitem__(self, c):
-            notes.append((left(), self.key))
+            notes.append((left(), self))
             return self.row[c]
 
     # A state is a list of its 26 next states. All states of one and two letters are there.
@@ -95,7 +95,6 @@ def main(cutting):
         states += x
         falls += root
     deque(map(list.extend, states[26:], falls[26:]), 0)
-    marks = []
     ends = []
     last = []
     level = []
@@ -139,7 +138,6 @@ def main(cutting):
                         s[c] = m = Mark()
                         m.key = x.key
                         m.row = x = []
-                        marks.append(m)
                         old.append(r)
                         new.append(x)
                     else:
@@ -148,7 +146,6 @@ def main(cutting):
                     s[c] = m = Mark()
                     m.key = p
                     m.row = x
-                    marks.append(m)
                     continue
                 else:
                     old.append(x)
@@ -168,13 +165,13 @@ def main(cutting):
         k = size
 
     # References are counted after each piece; those that are there without a walk come off at the end, once for each
-    # piece. So from here on no name but these tables may hold a state.
+    # piece. So from here on no name but these tables may hold a state. Marks need no counting: each visit to one is noted.
     p = s = x = r = m = new = old = level = longer = at = on = None
     # Tables that are not needed any more go first: the list of the states met takes their room.
     whole = deep = often = None
-    states += marks
     before = list(map(getrefcount, states))
     met = None
+    noted = []
     n = work = 0
     s = root
     # What is noted is looked up when the next piece is there: it may begin in the piece before and go on in the next one.
@@ -194,19 +191,24 @@ def main(cutting):
         end = len(here) - 1
         after = next(text, b'')
         here = past + here + after[:20]
+        work += 6 * len(notes)
         for k, m in notes:
-            w = here[end - k:end - k + 20]
-            if m.__class__ is bytes:
-                m = m,
-            work += 5 + len(m)
             if work > 130000:    # The sample missed a beginning that comes often: whole patterns cost less.
                 return False
-            for y in m:
-                if w.startswith(y):
-                    counts[y] += 1
+            noted.append(m)    # Not the whole note: a place and a tuple for each would stay in memory.
+            m = m.key
+            if m.__class__ is bytes:
+                if here.startswith(m, end - k):
+                    counts[m] += 1
+            else:
+                work += len(m)
+                for y in m:
+                    if here.startswith(y, end - k):
+                        counts[y] += 1
         past = here[end + 1:end + 6]
         here = after
     if s.__class__ is Mark:    # Five letters that end with the text: no letter calls the Mark.
+        noted.append(s)
         for y in (s.key,) if s.key.__class__ is bytes else s.key:
             if len(y) == 5:
                 counts[y] += 1
@@ -214,12 +216,10 @@ def main(cutting):
     # What a state stands for ends with what the state it falls back to stands for. The longest come first. Nobody walks any
     # more, so place 0 of a state now holds its number.
     root[0] = 0
-    k = len(falls)
-    del states[k:]
     for x, a, y in zip(states, met, before):
         x[0] = a - n * y
-    for m, a, y in zip(marks, met[k:], before[k:]):
-        m.row[0] += a - n * y
+    for m in noted:
+        m.row[0] += 1
     states.reverse()
     falls.reverse()
     for x, r in zip(states, falls):
