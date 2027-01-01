@@ -131,7 +131,7 @@ def main(cutting):
                 if x.__class__ is Mark:
                     if k == 4:  # Made in this level, as no state of four letters or less has a Mark to fall back to.
                         r = x.key
-                        x.key = (r, p) if r.__class__ is bytes else (*r, p)
+                        x.key = (r, p) if r.__class__ is bytes else r + (p,)
                         continue
                     r = x.row
                     if r:  # A place to note inside a pattern that stands whole.
