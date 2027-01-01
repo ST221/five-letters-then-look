@@ -6,10 +6,11 @@ comprehension that keeps every state it meets; how often a state was met is then
 import gc
 import os
 from _collections import deque
-from _operator import add, sub
+from _operator import add
 from sys import getrefcount
 
-PIECE = 1 << 20
+PIECE = 1 << 18  # Smaller ones need less memory, but the references are counted more often.
+LETTER = bytes(range(97, 123)) + bytes(230)
 END = b'\x1a'
 CODE = bytes(10) + END + bytes(86) + bytes(range(26)) + bytes(133)  # A letter to its number, a line end to 26.
 
@@ -22,32 +23,43 @@ class Cut(list):
 
 def compare(state, c):
     """The walk leaves a Cut with the letter c, which it has just read: compare the tails with the text from c on. In the
-    walk, and only there, this is what state[c] does for a Cut."""
+    walk, and only there, this is what state[c] does for a Cut. No tail has more than 15 letters; where fewer are left in
+    the piece, it is put off until the next piece is there."""
     global left
     left -= 5 + len(state.tails)
     if left < 0:
         raise OverflowError
-    i = edge - walk.__length_hint__() - 1
-    for x in state.tails:
-        if text.startswith(x, i, stop):
-            state.tails[x] += 1
+    i = len(text) - walk.__length_hint__() - 1
+    if i + 15 > len(text):
+        late.append((state.tails, text[i:]))
+    else:
+        for x in state.tails:
+            if text.startswith(x, i):
+                state.tails[x] += 1
     return row(state, c)
 
 
 def main(cutting):
-    global text, stop, edge, walk
+    global text, walk, late
     # The names of the busy loops come first: the interpreter is quicker with the first 16 names of a function.
     q = c = h = s = f = a = i = new = fall = after = here = None
 
     source = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     target = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     name = [f for f in os.listdir(source) if f[-3:] == '.in'][0]
-    with open(source + '/' + name, 'rb', 0) as file:
-        text = file.read()
-    stop = len(text) - (text[-1] == 10)
-    text = text.translate(CODE)
-    start = text.rindex(26, 0, stop) + 1
-    patterns = text[text.index(26) + 1:start - 1].split(END)
+    # The text is read in pieces and never held whole: in a sandbox a page of memory used for the first time costs as much
+    # as walking hundreds of letters. The first piece holds the patterns, n lines after the line with their number.
+    file = os.open(source + '/' + name, os.O_RDONLY)
+    stop = os.fstat(file).st_size
+    text = os.read(file, PIECE)
+    i = text.index(10) + 1
+    n = int(text[:i])
+    while text.count(10) <= n:
+        text += os.read(file, PIECE)
+    patterns = text[i:].split(b'\n', n)
+    text = patterns.pop() or os.read(file, PIECE)
+    start = os.lseek(file, 0, os.SEEK_CUR) - len(text)
+    patterns = b'\n'.join(patterns).translate(CODE).split(END)
 
     # The numbers of the patterns by length, the longest first. So at each depth the patterns that still go on stand in
     # front, and the letters at this depth are a few slices of the patterns of each length written one after another.
@@ -58,14 +70,16 @@ def main(cutting):
     bins = [[] for i in range(21)]
     tails = {}
     cut = []
-    sample = {s[i:i + 5] for c in range(start, stop, 5000) for s in (text[c:c + 17],) for i in range(13)}
+    c = (stop - start) // 400 + 1
+    sample = {s[i:i + 5] for i in range(start, stop, c) for s in (os.pread(file, 17, i).translate(CODE),) for i in range(13)}
     for i, s in enumerate(patterns):
         c = len(s)
         if c > 7 and cutting and (q := s[:5]) not in sample and len({*s[:8]}) > 5:
+            s = s[5:].translate(LETTER)
             if q in tails:
-                tails[q][s[5:]] = 0
+                tails[q][s] = 0
             else:
-                tails[q] = {s[5:]: 0}
+                tails[q] = {s: 0}
             cut.append((i, q, s))
         else:
             bins[c].append(i)
@@ -119,21 +133,39 @@ def main(cutting):
     ends.append(here)
 
     # The walk goes in pieces, so that the list of the states met uses the same memory again. References are counted after
-    # each piece; those that are there without a walk come off.
+    # each piece; those that are there without a walk come off at the end, once for each piece. So from here on no name
+    # but these tables may hold a state.
+    c = h = s = f = a = i = None
+    q = 0  # The pieces walked.
     before = list(map(getrefcount, states))
     here = None
     s = root
+    late = []
     if tails:
         Cut.__getitem__ = compare
-    for i in range(start, stop, PIECE):
+    while text:
+        start += len(text)
+        if start >= stop and text[-1] == 10:
+            text = text[:-1]
+            if not text:
+                break
         met = None
-        edge = min(i + PIECE, stop)
-        walk = iter(text[i:edge])
+        walk = iter(text.translate(CODE))
         met = [s := s[c] for c in walk]
         s = None
-        after = map(sub, map(getrefcount, states), before)
+        after = map(getrefcount, states)
         here = list(map(add, here, after) if here else after)
         s = met[-1]
+        q += 1
+        walk = met = None
+        i = late
+        late = []
+        text = os.read(file, PIECE)
+        for h, a in i:
+            a += text[:15].partition(b'\n')[0]
+            for c in h:
+                if a.startswith(c):
+                    h[c] += 1
     if tails:
         del Cut.__getitem__
     s = after = None
@@ -141,8 +173,8 @@ def main(cutting):
     # What a state stands for ends with what the state it falls back to stands for. The longest come first. Nobody walks
     # any more, so place 0 of a state now holds its number.
     root[0] = 0
-    for h, a in zip(states, here):
-        h[0] = a
+    for h, a, f in zip(states, here, before):
+        h[0] = a - q * f
     states.reverse()
     falls.reverse()
     for h, f in zip(states, falls):
@@ -154,7 +186,7 @@ def main(cutting):
         for h, a in zip(x, i):
             counts[a] = h[0]
     for i, q, s in cut:
-        counts[i] = tails[q][s[5:]]
+        counts[i] = tails[q][s]
     del counts[size:]
     with open(target + '/' + name[:-3] + '.out', 'wb', 0) as file:
         file.write(b'%d\n' * size % tuple(counts))
